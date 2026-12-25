@@ -87,8 +87,12 @@ nav button[aria-pressed=true]{color:var(--accent);font-weight:700}
 
 <script>
 "use strict";
-// Programmdaten: frei zugänglicher Feed, wird täglich erneuert (github.com/muq-org/tv-epg)
-const FEED = "https://muq-org.github.io/tv-epg/epg_sky.xml";
+// Programmdaten: frei zugängliche Feeds, werden täglich erneuert.
+// Deutschland + Sky: github.com/muq-org/tv-epg, Türkei: github.com/ozgurgokce1905/loca-epg
+const FEEDS = {
+  de: {url: "https://muq-org.github.io/tv-epg/epg_sky.xml", key: "epg"},
+  tr: {url: "https://raw.githubusercontent.com/ozgurgokce1905/loca-epg/guide/turkiye.xml", key: "epg-tr"}
+};
 const MAX_AGE = 6 * 3600e3;
 
 // Sender: Kennung im Feed | Name in der App. Zeilen löschen oder umsortieren ist erlaubt.
@@ -169,11 +173,43 @@ sky-cinema-blockbuster-hd.de|Sky Cinema Blockbuster
 sky-cinema-action-hd.de|Sky Cinema Action
 sky-cinema-feelgood-hd.de|Sky Cinema Feelgood
 sky-cinema-classics-hd.de|Sky Cinema Classics
-warner-tv-film-hd.de|Warner TV Film`]
+warner-tv-film-hd.de|Warner TV Film`],
+// Türkei: mehrere Kennungen je Sender (mit + getrennt), damit Lücken einer Quelle gefüllt werden
+tr: ["Türkei", `TRT1.HD.tr+TRT.1.HD.tr+TRT.1.tr|TRT 1
+ATV.tr+ATV.HD.tr+ATV.tr@SD|ATV
+SHOW.TV.tr+SHOW.TV.HD.tr|Show TV
+STAR.TV.tr+STAR.TV.HD.tr|Star TV
+KANAL.D.tr+KANAL.D.HD.tr+KanalD.tr@SD|Kanal D
+NOW.tr|NOW
+TV8.tr+TV8.HD.tr|TV8
+KANAL.7.HD.tr+KANAL.7.tr+Kanal7.tr@SD|Kanal 7
+TEVE2.HD.tr|teve2
+BEYAZ.TV.tr+BEYAZ.TV.HD.tr+BeyazTV.tr@SD|Beyaz TV
+360.tr+360.HD.tr+360.tr@SD|360
+A2.tr+A2.HD.tr+A2TV.tr@SD|A2
+TV.8,5.tr+TV8,5.HD.tr|TV8,5
+TRT.HABER.tr+TRT.HABER.HD.tr|TRT Haber
+NTV.tr+NTV.HD.tr+NTV.tr@SD|NTV
+CNN.TÜRK.tr+CNN.TÜRK.HD.tr|CNN Türk
+HABERTÜRK.tr+HABERTÜRK.HD.tr|Habertürk
+HALK.TV.tr|Halk TV
+SÖZCÜ.TV.tr|Sözcü TV
+A.HABER.tr+A.HABER.HD.tr+AHaber.tr@SD|A Haber
+HABER.GLOBAL.HD.tr+HABER.GLOBAL.tr|Haber Global
+TELE.1.tr+TELE1.tr|Tele1`],
+trsport: ["Türkei Sport", `Beinsports.tr|beIN Sports 1
+Beinsports.2.tr|beIN Sports 2
+Beinsports.3.tr|beIN Sports 3
+Beinsports.4.tr|beIN Sports 4
+S.SPORT.tr+SSport.tr|S Sport
+S.SPORT.2.tr+SSport.2.tr|S Sport 2
+TRT.SPOR.tr+TRT.SPOR.HD.tr+TRT.Spor.tr|TRT Spor
+A.SPOR.tr+A.SPOR.HD.tr+A.Spor.tr+ASpor.tr@SD|A Spor`]
 };
+const srcOf = g => g.startsWith("tr") ? "tr" : "de";
 const CH = new Map();
 for (const [g, [, txt]] of Object.entries(GROUPS))
-  for (const l of txt.split("\n")) { const [id, name] = l.trim().split("|"); if (name) CH.set(id, {id, name, g}); }
+  for (const l of txt.split("\n")) { const [ids, name] = l.trim().split("|"), all = ids.split("+"); if (name) CH.set(all[0], {id: all[0], all, name, g, src: srcOf(g)}); }
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -198,24 +234,36 @@ function dayName(ms) {
 }
 
 // ---------- Daten ----------
-let data = null, busy = false, failed = false;
+const data = {de: null, tr: null}, busy = {}, failed = {};
 const ENT = {amp:"&", lt:"<", gt:">", quot:'"', apos:"'"};
 const dec = s => s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (m, e) => e[0] === "#" ? String.fromCodePoint(/x/i.test(e[1]) ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENT[e] ?? m).trim();
 const ts = s => { const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)\s*([+-])(\d\d)(\d\d)/.exec(s);
   return m ? Date.UTC(m[1], m[2]-1, m[3], m[4], m[5], m[6]) - (m[7] === "-" ? -1 : 1) * (m[8]*60 + +m[9]) * 6e4 : NaN };
-function parse(xml) {
+function parse(xml, src) {
+  const want = new Set([...CH.values()].filter(c => c.src === src).flatMap(c => c.all));
   const by = {}, re = /<programme\s([^>]*)>([\s\S]*?)<\/programme>/g; let m;
   while ((m = re.exec(xml))) {
     const id = /channel="([^"]*)"/.exec(m[1])?.[1];
-    if (!CH.has(id)) continue;
+    if (!want.has(id)) continue;
     const t = dec(/<title[^>]*>([\s\S]*?)<\/title>/.exec(m[2])?.[1] || "");
     const a = ts(/start="([^"]*)"/.exec(m[1])?.[1] || ""), b = ts(/stop="([^"]*)"/.exec(m[1])?.[1] || "");
     if (!t || t === "Sendepause" || !(b > a)) continue;
-    (by[id] ||= []).push({t, a, b, d: dec(/<desc[^>]*>([\s\S]*?)<\/desc>/.exec(m[2])?.[1] || ""),
+    const u = src === "tr" && b - a > 6*3600e3; // Ende in der Quelle offensichtlich falsch
+    (by[id] ||= []).push({t, a, b: u ? a + 2*3600e3 : b, u, d: dec(/<desc[^>]*>([\s\S]*?)<\/desc>/.exec(m[2])?.[1] || ""),
       i: /pd-image\/([\w-]+)\//.exec(m[2])?.[1] || ""});
   }
-  for (const l of Object.values(by)) l.sort((x, y) => x.a - y.a);
-  return by;
+  const out = {};
+  for (const c of CH.values()) if (c.src === src) {
+    const ls = c.all.map(i => by[i]).filter(Boolean); if (!ls.length) continue;
+    const base = [...ls[0]];
+    for (const l of ls.slice(1)) for (const p of l) {
+      const same = base.find(x => x.a === p.a);
+      if (same) { if (!same.d) same.d = p.d; if (same.u && !p.u) { same.b = p.b; same.u = false } }
+      else if (!base.some(x => x.a < p.b && x.b > p.a)) base.push(p);
+    }
+    out[c.id] = base.sort((x, y) => x.a - y.a);
+  }
+  return out;
 }
 function idb(mode, fn) {
   return new Promise((ok, no) => {
@@ -226,36 +274,54 @@ function idb(mode, fn) {
       tx.oncomplete = () => { o.result.close(); ok(r.result) }; tx.onerror = () => no(tx.error) };
   });
 }
-async function load(force) {
-  if (busy) return;
-  if (!data) try { data = await idb("readonly", s => s.get("epg")) || null } catch {}
-  if (data && !force && Date.now() - data.at < MAX_AGE) return render();
-  busy = true; failed = false; render();
-  try {
-    const r = await fetch(FEED, {cache: "no-cache"});
-    if (!r.ok) throw new Error(r.status);
-    const by = parse(await r.text());
-    if (Object.keys(by).length < 10) throw new Error("leer");
-    data = {at: Date.now(), by};
-    idb("readwrite", s => s.put(data, "epg")).catch(() => {});
-  } catch (e) { failed = true }
-  busy = false; render();
+// Welche Quellen braucht die aktuelle Ansicht? Türkei wird erst geladen, wenn sie gebraucht wird.
+function needed() {
+  if (S.view === "live") return ["de"];
+  if (S.view === "find") return data.tr ? ["de", "tr"] : ["de"];
+  if (S.g !== "fav") return [srcOf(S.g)];
+  const s = [...new Set([...favs].map(i => CH.get(i)?.src).filter(Boolean))];
+  return s.length ? s : ["de"];
 }
-const progs = id => data?.by[id] || [];
+let cacheRead = null;
+async function load(force) {
+  await (cacheRead ||= Promise.all(Object.entries(FEEDS).map(async ([s, f]) => { try { data[s] = await idb("readonly", o => o.get(f.key)) || null } catch {} })));
+  await Promise.all(needed().map(s => loadSrc(s, force)));
+  render();
+}
+async function loadSrc(s, force) {
+  if (busy[s] || (data[s] && !force && Date.now() - data[s].at < MAX_AGE)) return;
+  busy[s] = true; failed[s] = false; render();
+  try {
+    const r = await fetch(FEEDS[s].url, {cache: "no-cache"});
+    if (!r.ok) throw new Error(r.status);
+    const by = parse(await r.text(), s);
+    if (Object.keys(by).length < 10) throw new Error("leer");
+    data[s] = {at: Date.now(), by};
+    idb("readwrite", o => o.put(data[s], FEEDS[s].key)).catch(() => {});
+  } catch (e) { failed[s] = true }
+  busy[s] = false;
+}
+const progs = id => data[CH.get(id)?.src]?.by[id] || [];
 
 // ---------- Ansichten ----------
 const S = {view: "tv", g: store.get("tv.group", "tv"), time: "now", q: ""};
 let favs = new Set(store.get("tv.favs", ["das-erste-hd.de","zdf-hd.de","rtl-hd.de","sat-1-hd.de","prosieben-hd.de","vox-hd.de",
   "sky-sport-top-event-hd.de","sky-sport-bundesliga-hd.de","sky-cinema-premiere-hd.de","sky-one-hd.de"]));
 const TIMES = [["now","Jetzt"],["20:15","20:15"],["22:00","22:00"],["m","Morgen 20:15"]];
-const refTime = () => S.time === "now" ? Date.now() : S.time === "m" ? berlin("20:15", 1) : berlin(S.time);
+// Hauptsendezeit in der Türkei ist 20:00 Ortszeit (UTC+3), hier in deutsche Zeit umgerechnet
+const trPrime = (plus = 0) => { const [y, m, d] = dayKey(Date.now()).split("-").map(Number); return Date.UTC(y, m - 1, d + plus, 17) };
+const isTr = () => S.g.startsWith("tr");
+const times = () => isTr() ? [["now","Jetzt"],["tp",T(trPrime())],["20:15","20:15"],["22:00","22:00"],["tm","Morgen " + T(trPrime(1))]] : TIMES;
+const refTime = () => ({now: Date.now(), m: berlin("20:15", 1), tp: trPrime(), tm: trPrime(1)})[S.time] ?? berlin(S.time);
+const span = p => p.u ? `ab ${T(p.a)}` : `${T(p.a)} bis ${T(p.b)}`;
+const fold = s => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i");
 const isLive = p => /^live\b/i.test(p.t);
 const titleHtml = p => isLive(p) ? `<span class="live">LIVE</span> ${esc(p.t.replace(/^live[:\s]*/i, ""))}` : esc(p.t);
 const starBtn = id => `<button class="star" data-star="${esc(id)}" aria-pressed="${favs.has(id)}" aria-label="${esc(CH.get(id).name)} als Favorit">${favs.has(id) ? "★" : "☆"}</button>`;
-const bar = (p, n) => p.a <= n && p.b > n ? `<div class="bar"><i style="width:${((n - p.a) / (p.b - p.a) * 100).toFixed(1)}%"></i></div>` : "";
+const bar = (p, n) => !p.u && p.a <= n && p.b > n ? `<div class="bar"><i style="width:${((n - p.a) / (p.b - p.a) * 100).toFixed(1)}%"></i></div>` : "";
 const progRow = (id, p, showCh) => { const n = Date.now();
   return `<button class="p" data-prog="${esc(id)}|${p.a}"><span class="t">${T(p.a)}</span><span class="b">${showCh ? `<span class="name">${esc(CH.get(id).name)}</span>` : ""}
-  <div class="title">${titleHtml(p)}</div>${p.a <= n && p.b > n ? `<div class="time">läuft bis ${T(p.b)}</div>${bar(p, n)}` : ""}</span></button>` };
+  <div class="title">${titleHtml(p)}</div>${p.a <= n && p.b > n ? `<div class="time">${p.u ? "läuft gerade" : "läuft bis " + T(p.b)}</div>${bar(p, n)}` : ""}</span></button>` };
 const byDay = (items, row) => { let k = "", h = "";
   for (const x of items) { const d = dayKey(x.p.a); if (d !== k) { k = d; h += `<h2 class="day">${dayName(x.p.a)}</h2>` } h += row(x) } return h };
 
@@ -268,7 +334,7 @@ function channelsView() {
     const l = progs(c.id), cur = l.find(p => p.a <= ref && p.b > ref), nx = l.find(p => p.a >= (cur ? cur.b : ref));
     if (!cur && !nx) { idle.push(c.name); return "" }
     return `<div class="ch"><button class="open" data-ch="${esc(c.id)}"><div class="name">${esc(c.name)}</div>` +
-      (cur ? `<div class="title">${titleHtml(cur)}</div><div class="time">${T(cur.a)} bis ${T(cur.b)}</div>${bar(cur, n)}` : `<div class="time">Gerade Sendepause</div>`) +
+      (cur ? `<div class="title">${titleHtml(cur)}</div><div class="time">${span(cur)}</div>${bar(cur, n)}` : `<div class="time">${c.src === "tr" ? "Keine Angabe" : "Gerade Sendepause"}</div>`) +
       (nx ? `<div class="next">${dayKey(nx.a) !== dayKey(ref) && nx.a - ref > 6*3600e3 ? dayName(nx.a).split(",")[0] + " " : ""}${T(nx.a)} ${esc(nx.t)}</div>` : "") +
       `</button>${starBtn(c.id)}</div>`;
   }).join("");
@@ -285,9 +351,9 @@ function liveView() {
   return byDay(l, x => progRow(x.id, x.p, true).replace(/<span class="name">.*?<\/span>/, () => `<span class="name">${esc(x.also.join(", "))}</span>`));
 }
 function searchView() {
-  const q = S.q.trim().toLowerCase(), n = Date.now(), l = [];
-  if (q.length < 2) return `<div class="note">Durchsucht alle Sender bis übermorgen.</div>`;
-  for (const id of CH.keys()) for (const p of progs(id)) if (p.b > n && p.t.toLowerCase().includes(q)) l.push({id, p});
+  const q = fold(S.q.trim()), n = Date.now(), l = [];
+  if (q.length < 2) return `<div class="note">Durchsucht alle Sender bis übermorgen.${data.tr ? "" : " Türkische Sender sind dabei, sobald du einmal auf „Türkei“ getippt hast."}</div>`;
+  for (const id of CH.keys()) for (const p of progs(id)) if (p.b > n && fold(p.t).includes(q)) l.push({id, p});
   l.sort((x, y) => x.p.a - y.p.a);
   return l.length ? byDay(l.slice(0, 150), x => progRow(x.id, x.p, true)) : `<div class="note"><b>Nichts gefunden</b>Keine kommende Sendung mit „${esc(S.q)}“ im Titel.</div>`;
 }
@@ -296,11 +362,12 @@ function render() {
   $("h").textContent = VIEWS[S.view][0];
   $("ctl").hidden = S.view !== "tv"; $("sbox").hidden = S.view !== "find";
   $("groups").innerHTML = [["fav","Favoriten"], ...Object.entries(GROUPS).map(([k, v]) => [k, v[0]])].map(([k, t]) => `<button class="chip" data-g="${k}" aria-pressed="${S.g === k}">${t}</button>`).join("");
-  $("times").innerHTML = TIMES.map(([k, t]) => `<button data-time="${k}" aria-pressed="${S.time === k}">${t}</button>`).join("");
+  $("times").innerHTML = times().map(([k, t]) => `<button data-time="${k}" aria-pressed="${S.time === k}">${t}</button>`).join("");
   $("nav").innerHTML = Object.entries(VIEWS).map(([k, v]) => `<button data-view="${k}" aria-pressed="${S.view === k}">${v[0]}</button>`).join("");
-  const old = data && Date.now() - data.at > 24*3600e3;
-  $("stand").innerHTML = busy ? "Lädt neues Programm" : failed && data ? `<button data-reload>Keine Verbindung, neu laden</button>` : data ? `<button data-reload>${old ? "Stand " + fD.format(data.at) : "Stand " + T(data.at)}</button>` : "";
-  $("main").innerHTML = data ? VIEWS[S.view][1]() : busy ? `<div class="note"><b>Programm wird geladen</b>Beim ersten Mal dauert das ein paar Sekunden.</div>`
+  const need = needed(), have = need.filter(s => data[s]), load1 = need.some(s => busy[s]), fail = need.some(s => failed[s]);
+  const at = have.length ? Math.min(...have.map(s => data[s].at)) : 0, old = Date.now() - at > 24*3600e3;
+  $("stand").innerHTML = load1 ? "Lädt neues Programm" : fail && at ? `<button data-reload>Keine Verbindung, neu laden</button>` : at ? `<button data-reload>Stand ${old ? fD.format(at) : T(at)}</button>` : "";
+  $("main").innerHTML = at ? VIEWS[S.view][1]() : load1 || !fail ? `<div class="note"><b>Programm wird geladen</b>Beim ersten Mal dauert das ein paar Sekunden.</div>`
     : `<div class="note"><b>Programm nicht erreichbar</b>Prüfe die Internetverbindung und versuche es noch einmal.<button class="btn" data-reload>Neu laden</button></div>`;
 }
 function showChannel(id) {
@@ -314,7 +381,7 @@ function showProg(id, a) {
   $("prog").innerHTML = `<header><div class="wrap head"><button class="back" data-back>Zurück</button></div></header><div class="wrap info">
   ${p.i ? `<img alt="" src="https://de.imageservice.sky.com/pd-image/${p.i}/16-9/1024?territory=DE&provider=SKY&proposition=SKYQ">` : ""}
   <div class="name">${esc(CH.get(id).name)}</div><div class="title">${titleHtml(p)}</div>
-  <div class="time">${dayName(p.a)}, ${T(p.a)} bis ${T(p.b)} Uhr</div>${bar(p, n)}
+  <div class="time">${dayName(p.a)}, ${span(p)} Uhr</div>${bar(p, n)}
   ${p.d ? `<p>${esc(p.d)}</p>` : ""}
   ${p.a - 6e5 > n ? `<button class="btn" data-ics="${esc(id)}|${p.a}">Erinnerung in den Kalender</button>` : ""}</div>`;
   const im = $("prog").querySelector("img"); if (im) im.onerror = () => im.remove();
@@ -341,19 +408,22 @@ document.addEventListener("click", ev => {
   const pair = s => { const i = s.lastIndexOf("|"); return [s.slice(0, i), +s.slice(i + 1)] };
   if (d.star) { favs.has(d.star) ? favs.delete(d.star) : favs.add(d.star); store.set("tv.favs", [...favs]);
     b.setAttribute("aria-pressed", favs.has(d.star)); b.textContent = favs.has(d.star) ? "★" : "☆"; if (!$("chan").hidden) render(); }
-  else if (d.g) { S.g = d.g; store.set("tv.group", d.g); const x = $("groups").scrollLeft; render(); $("groups").scrollLeft = x; scrollTo(0, 0) }
+  else if (d.g) { S.g = d.g; store.set("tv.group", d.g);
+    S.time = isTr() ? (S.time === "m" ? "tm" : S.time) : ({tp: "now", tm: "m"})[S.time] || S.time;
+    const x = $("groups").scrollLeft; render(); load(); $("groups").scrollLeft = x; scrollTo(0, 0) }
   else if (d.time) { S.time = d.time; render(); scrollTo(0, 0) }
-  else if (d.view) { S.view = d.view; render(); scrollTo(0, 0); if (d.view === "find") $("q").focus() }
+  else if (d.view) { S.view = d.view; render(); load(); scrollTo(0, 0); if (d.view === "find") $("q").focus() }
   else if (d.ch) go({ch: d.ch});
   else if (d.prog) go({...(history.state || {}), p: pair(d.prog)});
   else if (d.ics) ics(...pair(d.ics));
   else if ("back" in d) history.back();
   else if ("reload" in d) load(true);
 });
-$("q").addEventListener("input", e => { S.q = e.target.value; if (data) $("main").innerHTML = searchView() });
+$("q").addEventListener("input", e => { S.q = e.target.value; if (data.de) $("main").innerHTML = searchView() });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load() });
-setInterval(() => { if (!document.hidden && data && S.view !== "find") { const x = $("groups").scrollLeft; render(); $("groups").scrollLeft = x } }, 60e3);
+setInterval(() => { if (!document.hidden && S.view !== "find") { const x = $("groups").scrollLeft; render(); $("groups").scrollLeft = x } }, 60e3);
 history.replaceState(null, "");
+render(); $("groups").querySelector("[aria-pressed=true]")?.scrollIntoView({inline: "center", block: "nearest"});
 load();
 </script>
 </body>
